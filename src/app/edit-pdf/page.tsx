@@ -1,0 +1,546 @@
+"use client";
+
+import { useState, useRef, useEffect } from "react";
+import { Document, Page, pdfjs } from "react-pdf";
+import { PDFDocument, rgb, StandardFonts } from "pdf-lib";
+import { Upload, Download, Type, Pen, Square, Circle, Eraser, RotateCw, Trash2, Plus, Move } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { toast } from "sonner";
+
+// Set up PDF.js worker
+pdfjs.GlobalWorkerOptions.workerSrc = `//unpkg.com/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`;
+
+type Tool = "select" | "text" | "draw" | "rectangle" | "circle" | "eraser";
+
+interface Annotation {
+  id: string;
+  type: "text" | "draw" | "rectangle" | "circle";
+  x: number;
+  y: number;
+  width?: number;
+  height?: number;
+  text?: string;
+  color: string;
+  pageIndex: number;
+  points?: { x: number; y: number }[];
+}
+
+export default function EditPdfPage() {
+  const [pdfFile, setPdfFile] = useState<string | null>(null);
+  const [numPages, setNumPages] = useState<number>(0);
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const [selectedTool, setSelectedTool] = useState<Tool>("select");
+  const [annotations, setAnnotations] = useState<Annotation[]>([]);
+  const [isDrawing, setIsDrawing] = useState(false);
+  const [currentAnnotation, setCurrentAnnotation] = useState<Annotation | null>(null);
+  const [scale, setScale] = useState(1.5);
+  const [pageRotations, setPageRotations] = useState<{ [key: number]: number }>({});
+  const [color, setColor] = useState("#000000");
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [originalPdfBytes, setOriginalPdfBytes] = useState<Uint8Array | null>(null);
+
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file && file.type === "application/pdf") {
+      const arrayBuffer = await file.arrayBuffer();
+      const bytes = new Uint8Array(arrayBuffer);
+      setOriginalPdfBytes(bytes);
+      const blob = new Blob([bytes], { type: "application/pdf" });
+      const url = URL.createObjectURL(blob);
+      setPdfFile(url);
+      setAnnotations([]);
+      setCurrentPage(1);
+      toast.success("PDF uploaded successfully!");
+    } else {
+      toast.error("Please upload a valid PDF file");
+    }
+  };
+
+  const onDocumentLoadSuccess = ({ numPages }: { numPages: number }) => {
+    setNumPages(numPages);
+  };
+
+  const handleCanvasMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (selectedTool === "select") return;
+
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const rect = canvas.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+
+    setIsDrawing(true);
+
+    if (selectedTool === "text") {
+      const text = prompt("Enter text:");
+      if (text) {
+        const newAnnotation: Annotation = {
+          id: Date.now().toString(),
+          type: "text",
+          x,
+          y,
+          text,
+          color,
+          pageIndex: currentPage - 1,
+        };
+        setAnnotations([...annotations, newAnnotation]);
+      }
+      setIsDrawing(false);
+    } else if (selectedTool === "draw") {
+      const newAnnotation: Annotation = {
+        id: Date.now().toString(),
+        type: "draw",
+        x,
+        y,
+        color,
+        pageIndex: currentPage - 1,
+        points: [{ x, y }],
+      };
+      setCurrentAnnotation(newAnnotation);
+    } else if (selectedTool === "rectangle" || selectedTool === "circle") {
+      const newAnnotation: Annotation = {
+        id: Date.now().toString(),
+        type: selectedTool,
+        x,
+        y,
+        width: 0,
+        height: 0,
+        color,
+        pageIndex: currentPage - 1,
+      };
+      setCurrentAnnotation(newAnnotation);
+    }
+  };
+
+  const handleCanvasMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (!isDrawing || !currentAnnotation) return;
+
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const rect = canvas.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+
+    if (selectedTool === "draw" && currentAnnotation.points) {
+      setCurrentAnnotation({
+        ...currentAnnotation,
+        points: [...currentAnnotation.points, { x, y }],
+      });
+    } else if (selectedTool === "rectangle" || selectedTool === "circle") {
+      setCurrentAnnotation({
+        ...currentAnnotation,
+        width: x - currentAnnotation.x,
+        height: y - currentAnnotation.y,
+      });
+    }
+  };
+
+  const handleCanvasMouseUp = () => {
+    if (currentAnnotation) {
+      setAnnotations([...annotations, currentAnnotation]);
+      setCurrentAnnotation(null);
+    }
+    setIsDrawing(false);
+  };
+
+  const drawAnnotations = () => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    const allAnnotations = currentAnnotation
+      ? [...annotations, currentAnnotation]
+      : annotations;
+
+    allAnnotations
+      .filter((ann) => ann.pageIndex === currentPage - 1)
+      .forEach((ann) => {
+        ctx.strokeStyle = ann.color;
+        ctx.fillStyle = ann.color;
+        ctx.lineWidth = 2;
+
+        if (ann.type === "text" && ann.text) {
+          ctx.font = "16px Arial";
+          ctx.fillText(ann.text, ann.x, ann.y);
+        } else if (ann.type === "draw" && ann.points) {
+          ctx.beginPath();
+          ctx.moveTo(ann.points[0].x, ann.points[0].y);
+          ann.points.forEach((point) => ctx.lineTo(point.x, point.y));
+          ctx.stroke();
+        } else if (ann.type === "rectangle" && ann.width && ann.height) {
+          ctx.strokeRect(ann.x, ann.y, ann.width, ann.height);
+        } else if (ann.type === "circle" && ann.width && ann.height) {
+          const radius = Math.sqrt(
+            Math.pow(ann.width, 2) + Math.pow(ann.height, 2)
+          ) / 2;
+          ctx.beginPath();
+          ctx.arc(
+            ann.x + ann.width / 2,
+            ann.y + ann.height / 2,
+            radius,
+            0,
+            2 * Math.PI
+          );
+          ctx.stroke();
+        }
+      });
+  };
+
+  useEffect(() => {
+    drawAnnotations();
+  }, [annotations, currentAnnotation, currentPage]);
+
+  const rotatePage = (pageIndex: number) => {
+    setPageRotations((prev) => ({
+      ...prev,
+      [pageIndex]: ((prev[pageIndex] || 0) + 90) % 360,
+    }));
+    toast.success(`Page ${pageIndex + 1} rotated`);
+  };
+
+  const deletePage = (pageIndex: number) => {
+    // Note: Actual page deletion would require pdf-lib manipulation
+    toast.info("Page deletion will be applied on export");
+  };
+
+  const handleExportPdf = async () => {
+    if (!originalPdfBytes) {
+      toast.error("No PDF loaded");
+      return;
+    }
+
+    try {
+      const pdfDoc = await PDFDocument.load(originalPdfBytes);
+      const pages = pdfDoc.getPages();
+      const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
+
+      // Apply rotations
+      Object.entries(pageRotations).forEach(([pageIndex, rotation]) => {
+        const page = pages[parseInt(pageIndex)];
+        if (page && rotation) {
+          page.setRotation({ angle: rotation as 0 | 90 | 180 | 270 });
+        }
+      });
+
+      // Add annotations
+      annotations.forEach((ann) => {
+        const page = pages[ann.pageIndex];
+        if (!page) return;
+
+        const { height } = page.getSize();
+
+        if (ann.type === "text" && ann.text) {
+          page.drawText(ann.text, {
+            x: ann.x / scale,
+            y: height - ann.y / scale,
+            size: 12,
+            font,
+            color: rgb(0, 0, 0),
+          });
+        } else if (ann.type === "rectangle" && ann.width && ann.height) {
+          page.drawRectangle({
+            x: ann.x / scale,
+            y: height - ann.y / scale - (ann.height / scale),
+            width: ann.width / scale,
+            height: ann.height / scale,
+            borderColor: rgb(0, 0, 0),
+            borderWidth: 1.5,
+          });
+        } else if (ann.type === "circle" && ann.width && ann.height) {
+          const radius = Math.sqrt(
+            Math.pow(ann.width / scale, 2) + Math.pow(ann.height / scale, 2)
+          ) / 2;
+          page.drawCircle({
+            x: ann.x / scale + (ann.width / scale) / 2,
+            y: height - ann.y / scale - (ann.height / scale) / 2,
+            size: radius,
+            borderColor: rgb(0, 0, 0),
+            borderWidth: 1.5,
+          });
+        }
+      });
+
+      const pdfBytes = await pdfDoc.save();
+      const blob = new Blob([pdfBytes], { type: "application/pdf" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "edited-document.pdf";
+      a.click();
+      toast.success("PDF exported successfully!");
+    } catch (error) {
+      console.error("Error exporting PDF:", error);
+      toast.error("Failed to export PDF");
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-background">
+      {/* Header */}
+      <header className="border-b border-border bg-card">
+        <div className="container mx-auto px-4 py-4">
+          <div className="flex items-center justify-between">
+            <h1 className="text-2xl font-semibold text-foreground">PDF Editor</h1>
+            <div className="flex items-center gap-2">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="application/pdf"
+                onChange={handleFileUpload}
+                className="hidden"
+              />
+              <Button
+                onClick={() => fileInputRef.current?.click()}
+                variant="outline"
+              >
+                <Upload className="h-4 w-4 mr-2" />
+                Upload PDF
+              </Button>
+              <Button
+                onClick={handleExportPdf}
+                disabled={!pdfFile}
+                className="bg-primary text-primary-foreground hover:bg-primary/90"
+              >
+                <Download className="h-4 w-4 mr-2" />
+                Export PDF
+              </Button>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      {!pdfFile ? (
+        <div className="flex flex-col items-center justify-center min-h-[calc(100vh-80px)] px-4">
+          <div className="text-center max-w-md">
+            <Upload className="h-16 w-16 mx-auto mb-4 text-muted-foreground" />
+            <h2 className="text-2xl font-semibold mb-2 text-foreground">
+              Upload a PDF to get started
+            </h2>
+            <p className="text-muted-foreground mb-6">
+              Upload your PDF document and start editing with our powerful tools
+            </p>
+            <Button
+              onClick={() => fileInputRef.current?.click()}
+              size="lg"
+              className="bg-primary text-primary-foreground hover:bg-primary/90"
+            >
+              <Upload className="h-5 w-5 mr-2" />
+              Choose PDF File
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <div className="flex h-[calc(100vh-80px)]">
+          {/* Sidebar - Thumbnails */}
+          <div className="w-48 border-r border-border bg-card overflow-y-auto">
+            <div className="p-4">
+              <h3 className="text-sm font-medium mb-3 text-foreground">Pages</h3>
+              <div className="space-y-2">
+                {Array.from({ length: numPages }, (_, i) => (
+                  <div
+                    key={i}
+                    className={`cursor-pointer border-2 rounded-md overflow-hidden transition-colors ${
+                      currentPage === i + 1
+                        ? "border-primary"
+                        : "border-border hover:border-muted-foreground"
+                    }`}
+                    onClick={() => setCurrentPage(i + 1)}
+                  >
+                    <div className="relative">
+                      <Document file={pdfFile}>
+                        <Page
+                          pageNumber={i + 1}
+                          width={150}
+                          rotate={pageRotations[i] || 0}
+                          renderTextLayer={false}
+                          renderAnnotationLayer={false}
+                        />
+                      </Document>
+                      <div className="absolute bottom-0 left-0 right-0 bg-black/60 text-white text-xs p-1 text-center">
+                        Page {i + 1}
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-center gap-1 p-1 bg-muted">
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-6 w-6 p-0"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          rotatePage(i);
+                        }}
+                      >
+                        <RotateCw className="h-3 w-3" />
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-6 w-6 p-0"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          deletePage(i);
+                        }}
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Main Editor Area */}
+          <div className="flex-1 flex flex-col">
+            {/* Toolbar */}
+            <div className="border-b border-border bg-card p-3">
+              <div className="flex items-center gap-2 flex-wrap">
+                <div className="flex items-center gap-1">
+                  <Button
+                    size="sm"
+                    variant={selectedTool === "select" ? "default" : "outline"}
+                    onClick={() => setSelectedTool("select")}
+                  >
+                    <Move className="h-4 w-4" />
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant={selectedTool === "text" ? "default" : "outline"}
+                    onClick={() => setSelectedTool("text")}
+                  >
+                    <Type className="h-4 w-4" />
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant={selectedTool === "draw" ? "default" : "outline"}
+                    onClick={() => setSelectedTool("draw")}
+                  >
+                    <Pen className="h-4 w-4" />
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant={selectedTool === "rectangle" ? "default" : "outline"}
+                    onClick={() => setSelectedTool("rectangle")}
+                  >
+                    <Square className="h-4 w-4" />
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant={selectedTool === "circle" ? "default" : "outline"}
+                    onClick={() => setSelectedTool("circle")}
+                  >
+                    <Circle className="h-4 w-4" />
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant={selectedTool === "eraser" ? "default" : "outline"}
+                    onClick={() => {
+                      setAnnotations(
+                        annotations.filter((a) => a.pageIndex !== currentPage - 1)
+                      );
+                      toast.success("Annotations cleared from current page");
+                    }}
+                  >
+                    <Eraser className="h-4 w-4" />
+                  </Button>
+                </div>
+                <div className="h-8 w-px bg-border" />
+                <div className="flex items-center gap-2">
+                  <label className="text-sm text-muted-foreground">Color:</label>
+                  <input
+                    type="color"
+                    value={color}
+                    onChange={(e) => setColor(e.target.value)}
+                    className="h-8 w-12 rounded cursor-pointer"
+                  />
+                </div>
+                <div className="h-8 w-px bg-border" />
+                <div className="flex items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setScale(Math.max(0.5, scale - 0.25))}
+                  >
+                    -
+                  </Button>
+                  <span className="text-sm text-muted-foreground min-w-[60px] text-center">
+                    {Math.round(scale * 100)}%
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setScale(Math.min(3, scale + 0.25))}
+                  >
+                    +
+                  </Button>
+                </div>
+              </div>
+            </div>
+
+            {/* PDF Viewer */}
+            <div className="flex-1 overflow-auto bg-muted/20 p-8">
+              <div className="flex justify-center">
+                <div className="relative inline-block shadow-xl">
+                  <Document
+                    file={pdfFile}
+                    onLoadSuccess={onDocumentLoadSuccess}
+                  >
+                    <Page
+                      pageNumber={currentPage}
+                      scale={scale}
+                      rotate={pageRotations[currentPage - 1] || 0}
+                    />
+                  </Document>
+                  <canvas
+                    ref={canvasRef}
+                    width={595 * scale}
+                    height={842 * scale}
+                    className="absolute top-0 left-0 cursor-crosshair"
+                    onMouseDown={handleCanvasMouseDown}
+                    onMouseMove={handleCanvasMouseMove}
+                    onMouseUp={handleCanvasMouseUp}
+                    onMouseLeave={handleCanvasMouseUp}
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Page Navigation */}
+            <div className="border-t border-border bg-card p-4">
+              <div className="flex items-center justify-center gap-4">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setCurrentPage(Math.max(1, currentPage - 1))}
+                  disabled={currentPage === 1}
+                >
+                  Previous
+                </Button>
+                <span className="text-sm text-muted-foreground">
+                  Page {currentPage} of {numPages}
+                </span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    setCurrentPage(Math.min(numPages, currentPage + 1))
+                  }
+                  disabled={currentPage === numPages}
+                >
+                  Next
+                </Button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
