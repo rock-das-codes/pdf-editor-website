@@ -6,6 +6,16 @@ import { PDFDocument, rgb, StandardFonts } from "pdf-lib";
 import { Upload, Download, Type, Pen, Square, Circle, Eraser, RotateCw, Trash2, Plus, Move } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 
 // Set up PDF.js worker
 pdfjs.GlobalWorkerOptions.workerSrc = `//unpkg.com/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`;
@@ -39,6 +49,11 @@ export default function EditPdfPage() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [originalPdfBytes, setOriginalPdfBytes] = useState<Uint8Array | null>(null);
+  
+  // Text dialog state
+  const [textDialogOpen, setTextDialogOpen] = useState(false);
+  const [textInput, setTextInput] = useState("");
+  const [pendingTextPosition, setPendingTextPosition] = useState<{ x: number; y: number } | null>(null);
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -74,19 +89,9 @@ export default function EditPdfPage() {
     setIsDrawing(true);
 
     if (selectedTool === "text") {
-      const text = prompt("Enter text:");
-      if (text) {
-        const newAnnotation: Annotation = {
-          id: Date.now().toString(),
-          type: "text",
-          x,
-          y,
-          text,
-          color,
-          pageIndex: currentPage - 1,
-        };
-        setAnnotations([...annotations, newAnnotation]);
-      }
+      // Open dialog instead of using prompt()
+      setPendingTextPosition({ x, y });
+      setTextDialogOpen(true);
       setIsDrawing(false);
     } else if (selectedTool === "draw") {
       const newAnnotation: Annotation = {
@@ -112,6 +117,25 @@ export default function EditPdfPage() {
       };
       setCurrentAnnotation(newAnnotation);
     }
+  };
+
+  const handleTextSubmit = () => {
+    if (textInput.trim() && pendingTextPosition) {
+      const newAnnotation: Annotation = {
+        id: Date.now().toString(),
+        type: "text",
+        x: pendingTextPosition.x,
+        y: pendingTextPosition.y,
+        text: textInput,
+        color,
+        pageIndex: currentPage - 1,
+      };
+      setAnnotations([...annotations, newAnnotation]);
+      toast.success("Text added");
+    }
+    setTextDialogOpen(false);
+    setTextInput("");
+    setPendingTextPosition(null);
   };
 
   const handleCanvasMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -283,6 +307,48 @@ export default function EditPdfPage() {
 
   return (
     <div className="min-h-screen bg-background">
+      {/* Text Input Dialog */}
+      <Dialog open={textDialogOpen} onOpenChange={setTextDialogOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Add Text</DialogTitle>
+            <DialogDescription>
+              Enter the text you want to add to the PDF
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 py-4">
+            <div className="space-y-2">
+              <Label htmlFor="text">Text</Label>
+              <Input
+                id="text"
+                placeholder="Enter your text here..."
+                value={textInput}
+                onChange={(e) => setTextInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    handleTextSubmit();
+                  }
+                }}
+                autoFocus
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => {
+                setTextDialogOpen(false);
+                setTextInput("");
+                setPendingTextPosition(null);
+              }}
+            >
+              Cancel
+            </Button>
+            <Button onClick={handleTextSubmit}>Add Text</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       {/* Header */}
       <header className="border-b border-border bg-card">
         <div className="container mx-auto px-4 py-4">
