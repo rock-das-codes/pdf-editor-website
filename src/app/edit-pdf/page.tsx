@@ -192,38 +192,50 @@ export default function EditPdfPage() {
       // Dynamically import tesseract.js
       const { createWorker } = await import("tesseract.js");
       
-      // Create a worker with proper v5 API
-      const worker = await createWorker("eng", 1, {
+      setOcrProgress(5);
+      
+      // Create worker with progress tracking
+      const worker = await createWorker('eng', 1, {
         logger: (m: any) => {
-          console.log('OCR Status:', m);
-          if (m.status === 'recognizing text') {
-            const progress = Math.round(m.progress * 100);
-            setOcrProgress(progress);
-            console.log('Progress:', progress + '%');
-          } else if (m.status === 'loading tesseract core') {
-            setOcrProgress(20);
+          console.log('OCR Event:', m);
+          
+          // Initialization phases (0-50%)
+          if (m.status === 'loading tesseract core') {
+            setOcrProgress(10);
           } else if (m.status === 'initializing tesseract') {
+            setOcrProgress(20);
+          } else if (m.status === 'loading language traineddata') {
             setOcrProgress(30);
           } else if (m.status === 'initializing api') {
             setOcrProgress(40);
           } else if (m.status === 'loaded language traineddata') {
-            setOcrProgress(50);
+            setOcrProgress(45);
+          } 
+          // Recognition phase (50-95%)
+          else if (m.status === 'recognizing text') {
+            const progress = Math.round(m.progress * 100);
+            const mappedProgress = 50 + Math.round(progress * 0.45); // Map 0-100 to 50-95
+            setOcrProgress(mappedProgress);
+            console.log(`Recognition: ${progress}% → Display: ${mappedProgress}%`);
           }
         }
       });
 
+      console.log('Worker initialized, starting OCR recognition...');
+      setOcrProgress(50);
       toast.info("Recognizing text...");
 
-      // Perform OCR
-      const { data } = await worker.recognize(pdfCanvas);
+      // Perform OCR recognition
+      const result = await worker.recognize(pdfCanvas);
       
-      setOcrProgress(90);
+      console.log('OCR Recognition complete:', result.data.words?.length || 0, 'words found');
+      setOcrProgress(95);
       
       // Convert OCR results to annotations
       const newAnnotations: Annotation[] = [];
       
-      if (data.words && data.words.length > 0) {
-        data.words.forEach((word: any) => {
+      if (result.data.words && result.data.words.length > 0) {
+        result.data.words.forEach((word: any) => {
           if (word.text.trim() && word.bbox) {
             newAnnotations.push({
               id: `ocr-${Date.now()}-${Math.random()}`,
@@ -239,9 +251,11 @@ export default function EditPdfPage() {
         });
       }
 
+      // Terminate worker
       await worker.terminate();
       setOcrProgress(100);
 
+      // Update annotations
       if (newAnnotations.length > 0) {
         setAnnotations([...annotations, ...newAnnotations]);
         toast.success(`Extracted ${newAnnotations.length} text elements from page ${currentPage}`);
