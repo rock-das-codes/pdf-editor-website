@@ -44,6 +44,8 @@ export default function EditPdfPage() {
   const [selectedTool, setSelectedTool] = useState<Tool>("select");
   const [annotations, setAnnotations] = useState<Annotation[]>([]);
   const [isDrawing, setIsDrawing] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
+  const [dragOffset, setDragOffset] = useState({ x: 0, y: 0 });
   const [currentAnnotation, setCurrentAnnotation] = useState<Annotation | null>(null);
   const [scale, setScale] = useState(1.5);
   const [pageRotations, setPageRotations] = useState<{ [key: number]: number }>({});
