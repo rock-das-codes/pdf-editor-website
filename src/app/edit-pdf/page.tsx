@@ -192,31 +192,43 @@ export default function EditPdfPage() {
       // Dynamically import tesseract.js
       const { createWorker } = await import("tesseract.js");
       
-      setOcrProgress(5);
+      setOcrProgress(10);
       
       // Create worker with progress tracking
       const worker = await createWorker('eng', 1, {
         logger: (m: any) => {
-          console.log('OCR Event:', m);
+          console.log('OCR Event (full):', JSON.stringify(m, null, 2));
           
           // Initialization phases (0-50%)
           if (m.status === 'loading tesseract core') {
-            setOcrProgress(10);
+            setOcrProgress(15);
           } else if (m.status === 'initializing tesseract') {
-            setOcrProgress(20);
+            setOcrProgress(25);
           } else if (m.status === 'loading language traineddata') {
-            setOcrProgress(30);
+            setOcrProgress(35);
           } else if (m.status === 'initializing api') {
-            setOcrProgress(40);
-          } else if (m.status === 'loaded language traineddata') {
             setOcrProgress(45);
+          } else if (m.status === 'loaded language traineddata') {
+            setOcrProgress(50);
           } 
-          // Recognition phase (50-95%)
-          else if (m.status === 'recognizing text') {
+          // Recognition phase (50-95%) - handle all possible formats
+          else if (m.status && typeof m.status === 'string' && m.status.toLowerCase().includes('recogniz')) {
+            if (typeof m.progress === 'number') {
+              const progress = Math.round(m.progress * 100);
+              const mappedProgress = 50 + Math.round(progress * 0.45); // Map 0-100 to 50-95
+              setOcrProgress(mappedProgress);
+              console.log(`✓ Recognition progress: ${progress}% → Display: ${mappedProgress}%`);
+            }
+          }
+          // Catch-all for any progress updates
+          else if (m.progress !== undefined && typeof m.progress === 'number') {
             const progress = Math.round(m.progress * 100);
-            const mappedProgress = 50 + Math.round(progress * 0.45); // Map 0-100 to 50-95
-            setOcrProgress(mappedProgress);
-            console.log(`Recognition: ${progress}% → Display: ${mappedProgress}%`);
+            console.log(`Generic progress update: ${progress}%`);
+            // If we're past 50%, update based on generic progress
+            if (progress > 0) {
+              const mappedProgress = 50 + Math.round(progress * 0.45);
+              setOcrProgress(mappedProgress);
+            }
           }
         }
       });
@@ -225,8 +237,20 @@ export default function EditPdfPage() {
       setOcrProgress(50);
       toast.info("Recognizing text...");
 
+      // Simulate progress if no events fire (fallback)
+      const progressInterval = setInterval(() => {
+        setOcrProgress(prev => {
+          if (prev >= 50 && prev < 90) {
+            return prev + 5;
+          }
+          return prev;
+        });
+      }, 500);
+
       // Perform OCR recognition
       const result = await worker.recognize(pdfCanvas);
+      
+      clearInterval(progressInterval);
       
       console.log('OCR Recognition complete:', result.data.words?.length || 0, 'words found');
       setOcrProgress(95);
