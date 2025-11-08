@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useRef, useEffect } from "react";
-import { Document, Page, pdfjs } from "react-pdf";
+import dynamic from "next/dynamic";
 import { PDFDocument, rgb, StandardFonts } from "pdf-lib";
 import { Upload, Download, Type, Pen, Square, Circle, Eraser, RotateCw, Trash2, Plus, Move, ScanText } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -16,10 +16,31 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { createWorker } from "tesseract.js";
 
-// Set up PDF.js worker
-pdfjs.GlobalWorkerOptions.workerSrc = `//unpkg.com/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`;
+// Dynamic imports for browser-only libraries
+const Document = dynamic(
+  () => import("react-pdf").then((mod) => mod.Document),
+  { ssr: false }
+);
+const Page = dynamic(
+  () => import("react-pdf").then((mod) => mod.Page),
+  { ssr: false }
+);
+
+// Tesseract import
+let createWorker: any;
+if (typeof window !== "undefined") {
+  import("tesseract.js").then((mod) => {
+    createWorker = mod.createWorker;
+  });
+}
+
+// Set up PDF.js worker (only on client)
+if (typeof window !== "undefined") {
+  import("react-pdf").then((mod) => {
+    mod.pdfjs.GlobalWorkerOptions.workerSrc = `//unpkg.com/pdfjs-dist@${mod.pdfjs.version}/build/pdf.worker.min.mjs`;
+  });
+}
 
 type Tool = "select" | "text" | "draw" | "rectangle" | "circle" | "eraser";
 
@@ -166,23 +187,43 @@ export default function EditPdfPage() {
         return;
       }
 
-      // Create a worker
-      const worker = await createWorker('eng', 1, {
-        logger: (m) => {
+      toast.info("Initializing OCR engine...");
+      
+      // Dynamically import tesseract.js
+      const { createWorker } = await import("tesseract.js");
+      
+      // Create a worker with proper v5 API
+      const worker = await createWorker("eng", 1, {
+        logger: (m: any) => {
+          console.log('OCR Status:', m);
           if (m.status === 'recognizing text') {
-            setOcrProgress(Math.round(m.progress * 100));
+            const progress = Math.round(m.progress * 100);
+            setOcrProgress(progress);
+            console.log('Progress:', progress + '%');
+          } else if (m.status === 'loading tesseract core') {
+            setOcrProgress(20);
+          } else if (m.status === 'initializing tesseract') {
+            setOcrProgress(30);
+          } else if (m.status === 'initializing api') {
+            setOcrProgress(40);
+          } else if (m.status === 'loaded language traineddata') {
+            setOcrProgress(50);
           }
         }
       });
 
+      toast.info("Recognizing text...");
+
       // Perform OCR
       const { data } = await worker.recognize(pdfCanvas);
+      
+      setOcrProgress(90);
       
       // Convert OCR results to annotations
       const newAnnotations: Annotation[] = [];
       
       if (data.words && data.words.length > 0) {
-        data.words.forEach((word) => {
+        data.words.forEach((word: any) => {
           if (word.text.trim() && word.bbox) {
             newAnnotations.push({
               id: `ocr-${Date.now()}-${Math.random()}`,
@@ -199,6 +240,7 @@ export default function EditPdfPage() {
       }
 
       await worker.terminate();
+      setOcrProgress(100);
 
       if (newAnnotations.length > 0) {
         setAnnotations([...annotations, ...newAnnotations]);
