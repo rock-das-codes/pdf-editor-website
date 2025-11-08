@@ -3,7 +3,7 @@
 import { useState, useRef, useEffect } from "react";
 import { Document, Page, pdfjs } from "react-pdf";
 import { PDFDocument, rgb, StandardFonts } from "pdf-lib";
-import { Upload, Download, Type, Pen, Square, Circle, Eraser, RotateCw, Trash2, Plus, Move } from "lucide-react";
+import { Upload, Download, Type, Pen, Square, Circle, Eraser, RotateCw, Trash2, Plus, Move, ScanText } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
 import {
@@ -16,6 +16,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { createWorker } from "tesseract.js";
 
 // Set up PDF.js worker
 pdfjs.GlobalWorkerOptions.workerSrc = `//unpkg.com/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`;
@@ -33,6 +34,7 @@ interface Annotation {
   color: string;
   pageIndex: number;
   points?: { x: number; y: number }[];
+  isOcrText?: boolean;
 }
 
 export default function EditPdfPage() {
@@ -54,11 +56,11 @@ export default function EditPdfPage() {
   const [textDialogOpen, setTextDialogOpen] = useState(false);
   const [textInput, setTextInput] = useState("");
   const [pendingTextPosition, setPendingTextPosition] = useState<{ x: number; y: number } | null>(null);
-
-  // Selection and moving state
   const [selectedAnnotationId, setSelectedAnnotationId] = useState<string | null>(null);
-  const [isDragging, setIsDragging] = useState(false);
-  const [dragOffset, setDragOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  
+  // OCR state
+  const [isOcrProcessing, setIsOcrProcessing] = useState(false);
+  const [ocrProgress, setOcrProgress] = useState(0);
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -111,6 +113,88 @@ export default function EditPdfPage() {
     return false;
   };
 
+  // OCR functionality
+  const extractTextWithOCR = async () => {
+    if (!pdfFile) {
+      toast.error("No PDF loaded");
+      return;
+    }
+
+    setIsOcrProcessing(true);
+    setOcrProgress(0);
+    
+    try {
+      // Get the canvas from react-pdf
+      const pdfCanvas = document.querySelector('.react-pdf__Page__canvas') as HTMLCanvasElement;
+      if (!pdfCanvas) {
+        toast.error("PDF page not rendered");
+        return;
+      }
+
+      // Create a worker
+      const worker = await createWorker('eng', 1, {
+        logger: (m) => {
+          if (m.status === 'recognizing text') {
+            setOcrProgress(Math.round(m.progress * 100));
+          }
+        }
+      });
+
+      // Perform OCR
+      const { data } = await worker.recognize(pdfCanvas);
+      
+      // Convert OCR results to annotations
+      const newAnnotations: Annotation[] = [];
+      
+      if (data.words && data.words.length > 0) {
+        data.words.forEach((word) => {
+          if (word.text.trim() && word.bbox) {
+            // Scale coordinates to match our canvas
+            const scaleX = (pdfCanvas.width / data.imageWidth) || 1;
+            const scaleY = (pdfCanvas.height / data.imageHeight) || 1;
+            
+            newAnnotations.push({
+              id: `ocr-${Date.now()}-${Math.random()}`,
+              type: "text",
+              x: word.bbox.x0 * scaleX,
+              y: word.bbox.y0 * scaleY,
+              text: word.text,
+              color: "#000000",
+              pageIndex: currentPage - 1,
+              isOcrText: true,
+            });
+          }
+        });
+      }
+
+      await worker.terminate();
+
+      if (newAnnotations.length > 0) {
+        setAnnotations([...annotations, ...newAnnotations]);
+        toast.success(`Extracted ${newAnnotations.length} text elements from page ${currentPage}`);
+      } else {
+        toast.info("No text found on this page");
+      }
+    } catch (error) {
+      console.error("OCR Error:", error);
+      toast.error("Failed to extract text. Please try again.");
+    } finally {
+      setIsOcrProcessing(false);
+      setOcrProgress(0);
+    }
+  };
+
+  // Edit OCR text
+  const handleEditOcrText = (annotationId: string) => {
+    const annotation = annotations.find(a => a.id === annotationId);
+    if (annotation && annotation.type === "text" && annotation.text) {
+      setTextInput(annotation.text);
+      setPendingTextPosition({ x: annotation.x, y: annotation.y });
+      setSelectedAnnotationId(annotationId);
+      setTextDialogOpen(true);
+    }
+  };
+
   const handleCanvasMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -126,6 +210,13 @@ export default function EditPdfPage() {
 
       if (clickedAnnotation) {
         setSelectedAnnotationId(clickedAnnotation.id);
+        
+        // Double-click to edit OCR text
+        if (e.detail === 2 && clickedAnnotation.type === "text" && clickedAnnotation.isOcrText) {
+          handleEditOcrText(clickedAnnotation.id);
+          return;
+        }
+        
         setIsDragging(true);
         setDragOffset({
           x: x - clickedAnnotation.x,
@@ -172,17 +263,29 @@ export default function EditPdfPage() {
 
   const handleTextSubmit = () => {
     if (textInput.trim() && pendingTextPosition) {
-      const newAnnotation: Annotation = {
-        id: Date.now().toString(),
-        type: "text",
-        x: pendingTextPosition.x,
-        y: pendingTextPosition.y,
-        text: textInput,
-        color,
-        pageIndex: currentPage - 1,
-      };
-      setAnnotations([...annotations, newAnnotation]);
-      toast.success("Text added");
+      if (selectedAnnotationId) {
+        // Edit existing annotation
+        setAnnotations(annotations.map(ann => 
+          ann.id === selectedAnnotationId 
+            ? { ...ann, text: textInput }
+            : ann
+        ));
+        toast.success("Text updated");
+        setSelectedAnnotationId(null);
+      } else {
+        // Add new annotation
+        const newAnnotation: Annotation = {
+          id: Date.now().toString(),
+          type: "text",
+          x: pendingTextPosition.x,
+          y: pendingTextPosition.y,
+          text: textInput,
+          color,
+          pageIndex: currentPage - 1,
+        };
+        setAnnotations([...annotations, newAnnotation]);
+        toast.success("Text added");
+      }
     }
     setTextDialogOpen(false);
     setTextInput("");
@@ -286,6 +389,7 @@ export default function EditPdfPage() {
           ctx.setLineDash([5, 5]);
         }
 
+        // Add OCR text indicator
         if (ann.type === "text" && ann.text) {
           ctx.font = "16px Arial";
           ctx.fillText(ann.text, ann.x, ann.y);
@@ -293,6 +397,15 @@ export default function EditPdfPage() {
           if (isSelected) {
             const textWidth = ann.text.length * 9;
             ctx.strokeRect(ann.x - 2, ann.y - 18, textWidth + 4, 22);
+          }
+          
+          // Show OCR indicator
+          if (ann.isOcrText) {
+            ctx.save();
+            ctx.fillStyle = "#10b981";
+            ctx.font = "10px Arial";
+            ctx.fillText("OCR", ann.x - 2, ann.y - 20);
+            ctx.restore();
           }
         } else if (ann.type === "draw" && ann.points) {
           ctx.beginPath();
@@ -416,9 +529,9 @@ export default function EditPdfPage() {
       <Dialog open={textDialogOpen} onOpenChange={setTextDialogOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Add Text</DialogTitle>
+            <DialogTitle>{selectedAnnotationId ? "Edit Text" : "Add Text"}</DialogTitle>
             <DialogDescription>
-              Enter the text you want to add to the PDF
+              {selectedAnnotationId ? "Modify the text content" : "Enter the text you want to add to the PDF"}
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4 py-4">
@@ -445,12 +558,41 @@ export default function EditPdfPage() {
                 setTextDialogOpen(false);
                 setTextInput("");
                 setPendingTextPosition(null);
+                setSelectedAnnotationId(null);
               }}
             >
               Cancel
             </Button>
-            <Button onClick={handleTextSubmit}>Add Text</Button>
+            <Button onClick={handleTextSubmit}>
+              {selectedAnnotationId ? "Update" : "Add Text"}
+            </Button>
           </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* OCR Progress Dialog */}
+      <Dialog open={isOcrProcessing} onOpenChange={() => {}}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Extracting Text with OCR</DialogTitle>
+            <DialogDescription>
+              Processing page {currentPage}... This may take a moment.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 py-4">
+            <div className="space-y-2">
+              <div className="flex justify-between text-sm">
+                <span className="text-muted-foreground">Progress</span>
+                <span className="font-medium">{ocrProgress}%</span>
+              </div>
+              <div className="h-2 bg-muted rounded-full overflow-hidden">
+                <div 
+                  className="h-full bg-primary transition-all duration-300"
+                  style={{ width: `${ocrProgress}%` }}
+                />
+              </div>
+            </div>
+          </div>
         </DialogContent>
       </Dialog>
 
@@ -578,13 +720,26 @@ export default function EditPdfPage() {
                     size="sm"
                     variant={selectedTool === "select" ? "default" : "outline"}
                     onClick={() => setSelectedTool("select")}
+                    title="Select and move annotations"
                   >
                     <Move className="h-4 w-4" />
                   </Button>
                   <Button
                     size="sm"
+                    variant="outline"
+                    onClick={extractTextWithOCR}
+                    disabled={isOcrProcessing || !pdfFile}
+                    className="bg-green-500/10 hover:bg-green-500/20 text-green-700 dark:text-green-400"
+                    title="Extract text with OCR"
+                  >
+                    <ScanText className="h-4 w-4 mr-1" />
+                    {isOcrProcessing ? "Processing..." : "OCR"}
+                  </Button>
+                  <Button
+                    size="sm"
                     variant={selectedTool === "text" ? "default" : "outline"}
                     onClick={() => setSelectedTool("text")}
+                    title="Add text"
                   >
                     <Type className="h-4 w-4" />
                   </Button>
@@ -592,6 +747,7 @@ export default function EditPdfPage() {
                     size="sm"
                     variant={selectedTool === "draw" ? "default" : "outline"}
                     onClick={() => setSelectedTool("draw")}
+                    title="Draw freehand"
                   >
                     <Pen className="h-4 w-4" />
                   </Button>
@@ -599,6 +755,7 @@ export default function EditPdfPage() {
                     size="sm"
                     variant={selectedTool === "rectangle" ? "default" : "outline"}
                     onClick={() => setSelectedTool("rectangle")}
+                    title="Draw rectangle"
                   >
                     <Square className="h-4 w-4" />
                   </Button>
@@ -606,6 +763,7 @@ export default function EditPdfPage() {
                     size="sm"
                     variant={selectedTool === "circle" ? "default" : "outline"}
                     onClick={() => setSelectedTool("circle")}
+                    title="Draw circle"
                   >
                     <Circle className="h-4 w-4" />
                   </Button>
@@ -613,11 +771,18 @@ export default function EditPdfPage() {
                     size="sm"
                     variant={selectedTool === "eraser" ? "default" : "outline"}
                     onClick={() => {
-                      setAnnotations(
-                        annotations.filter((a) => a.pageIndex !== currentPage - 1)
-                      );
-                      toast.success("Annotations cleared from current page");
+                      if (selectedAnnotationId) {
+                        setAnnotations(annotations.filter(a => a.id !== selectedAnnotationId));
+                        setSelectedAnnotationId(null);
+                        toast.success("Annotation deleted");
+                      } else {
+                        setAnnotations(
+                          annotations.filter((a) => a.pageIndex !== currentPage - 1)
+                        );
+                        toast.success("Annotations cleared from current page");
+                      }
                     }}
+                    title="Delete selected annotation or clear page"
                   >
                     <Eraser className="h-4 w-4" />
                   </Button>
@@ -652,6 +817,14 @@ export default function EditPdfPage() {
                     +
                   </Button>
                 </div>
+                {selectedAnnotationId && (
+                  <>
+                    <div className="h-8 w-px bg-border" />
+                    <span className="text-sm text-muted-foreground">
+                      Double-click OCR text to edit
+                    </span>
+                  </>
+                )}
               </div>
             </div>
 
