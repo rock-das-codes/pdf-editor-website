@@ -53,6 +53,7 @@ export default function EditPdfPage() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [originalPdfBytes, setOriginalPdfBytes] = useState<Uint8Array | null>(null);
+  const pageContainerRef = useRef<HTMLDivElement>(null);
   
   // Text dialog state
   const [textDialogOpen, setTextDialogOpen] = useState(false);
@@ -63,6 +64,26 @@ export default function EditPdfPage() {
   // OCR state
   const [isOcrProcessing, setIsOcrProcessing] = useState(false);
   const [ocrProgress, setOcrProgress] = useState(0);
+  
+  // Track actual rendered page dimensions
+  const [pageSize, setPageSize] = useState({ width: 595, height: 842 });
+
+  // Update canvas size when page size changes
+  useEffect(() => {
+    const updateCanvasSize = () => {
+      const pdfCanvas = document.querySelector('.react-pdf__Page__canvas') as HTMLCanvasElement;
+      if (pdfCanvas && canvasRef.current) {
+        const canvas = canvasRef.current;
+        canvas.width = pdfCanvas.width;
+        canvas.height = pdfCanvas.height;
+        setPageSize({ width: pdfCanvas.width, height: pdfCanvas.height });
+      }
+    };
+
+    // Small delay to ensure PDF has rendered
+    const timeout = setTimeout(updateCanvasSize, 100);
+    return () => clearTimeout(timeout);
+  }, [currentPage, scale, pdfFile, pageRotations]);
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -83,6 +104,17 @@ export default function EditPdfPage() {
 
   const onDocumentLoadSuccess = ({ numPages }: { numPages: number }) => {
     setNumPages(numPages);
+  };
+  
+  // Update when page renders
+  const onPageLoadSuccess = () => {
+    const pdfCanvas = document.querySelector('.react-pdf__Page__canvas') as HTMLCanvasElement;
+    if (pdfCanvas && canvasRef.current) {
+      const canvas = canvasRef.current;
+      canvas.width = pdfCanvas.width;
+      canvas.height = pdfCanvas.height;
+      setPageSize({ width: pdfCanvas.width, height: pdfCanvas.height });
+    }
   };
 
   // Helper function to check if a point is inside an annotation
@@ -130,6 +162,7 @@ export default function EditPdfPage() {
       const pdfCanvas = document.querySelector('.react-pdf__Page__canvas') as HTMLCanvasElement;
       if (!pdfCanvas) {
         toast.error("PDF page not rendered");
+        setIsOcrProcessing(false);
         return;
       }
 
@@ -151,17 +184,13 @@ export default function EditPdfPage() {
       if (data.words && data.words.length > 0) {
         data.words.forEach((word) => {
           if (word.text.trim() && word.bbox) {
-            // Scale coordinates to match our canvas
-            const scaleX = (pdfCanvas.width / data.imageWidth) || 1;
-            const scaleY = (pdfCanvas.height / data.imageHeight) || 1;
-            
             newAnnotations.push({
               id: `ocr-${Date.now()}-${Math.random()}`,
               type: "text",
-              x: word.bbox.x0 * scaleX,
-              y: word.bbox.y0 * scaleY,
+              x: word.bbox.x0,
+              y: word.bbox.y0,
               text: word.text,
-              color: "#000000",
+              color: "#FF0000",
               pageIndex: currentPage - 1,
               isOcrText: true,
             });
@@ -213,8 +242,8 @@ export default function EditPdfPage() {
       if (clickedAnnotation) {
         setSelectedAnnotationId(clickedAnnotation.id);
         
-        // Double-click to edit OCR text
-        if (e.detail === 2 && clickedAnnotation.type === "text" && clickedAnnotation.isOcrText) {
+        // Double-click to edit text
+        if (e.detail === 2 && clickedAnnotation.type === "text") {
           handleEditOcrText(clickedAnnotation.id);
           return;
         }
@@ -235,6 +264,7 @@ export default function EditPdfPage() {
     if (selectedTool === "text") {
       // Open dialog instead of using prompt()
       setPendingTextPosition({ x, y });
+      setSelectedAnnotationId(null);
       setTextDialogOpen(true);
       setIsDrawing(false);
     } else if (selectedTool === "draw") {
@@ -391,13 +421,12 @@ export default function EditPdfPage() {
           ctx.setLineDash([5, 5]);
         }
 
-        // Add OCR text indicator
         if (ann.type === "text" && ann.text) {
           ctx.font = "16px Arial";
           ctx.fillText(ann.text, ann.x, ann.y);
           
           if (isSelected) {
-            const textWidth = ann.text.length * 9;
+            const textWidth = ctx.measureText(ann.text).width;
             ctx.strokeRect(ann.x - 2, ann.y - 18, textWidth + 4, 22);
           }
           
@@ -405,8 +434,8 @@ export default function EditPdfPage() {
           if (ann.isOcrText) {
             ctx.save();
             ctx.fillStyle = "#10b981";
-            ctx.font = "10px Arial";
-            ctx.fillText("OCR", ann.x - 2, ann.y - 20);
+            ctx.font = "bold 10px Arial";
+            ctx.fillText("OCR", ann.x - 2, ann.y - 22);
             ctx.restore();
           }
         } else if (ann.type === "draw" && ann.points) {
@@ -833,7 +862,7 @@ export default function EditPdfPage() {
             {/* PDF Viewer */}
             <div className="flex-1 overflow-auto bg-muted/20 p-8">
               <div className="flex justify-center">
-                <div className="relative inline-block shadow-xl">
+                <div className="relative inline-block shadow-xl" ref={pageContainerRef}>
                   <Document
                     file={pdfFile}
                     onLoadSuccess={onDocumentLoadSuccess}
@@ -842,14 +871,17 @@ export default function EditPdfPage() {
                       pageNumber={currentPage}
                       scale={scale}
                       rotate={pageRotations[currentPage - 1] || 0}
+                      onLoadSuccess={onPageLoadSuccess}
                     />
                   </Document>
                   <canvas
                     ref={canvasRef}
-                    width={595 * scale}
-                    height={842 * scale}
-                    className="absolute top-0 left-0 cursor-crosshair"
-                    style={{ cursor: selectedTool === "select" ? "default" : "crosshair" }}
+                    className="absolute top-0 left-0 pointer-events-auto"
+                    style={{ 
+                      cursor: selectedTool === "select" ? "default" : "crosshair",
+                      width: '100%',
+                      height: '100%'
+                    }}
                     onMouseDown={handleCanvasMouseDown}
                     onMouseMove={handleCanvasMouseMove}
                     onMouseUp={handleCanvasMouseUp}
