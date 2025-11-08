@@ -55,6 +55,11 @@ export default function EditPdfPage() {
   const [textInput, setTextInput] = useState("");
   const [pendingTextPosition, setPendingTextPosition] = useState<{ x: number; y: number } | null>(null);
 
+  // Selection and moving state
+  const [selectedAnnotationId, setSelectedAnnotationId] = useState<string | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
+  const [dragOffset, setDragOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file && file.type === "application/pdf") {
@@ -76,15 +81,61 @@ export default function EditPdfPage() {
     setNumPages(numPages);
   };
 
-  const handleCanvasMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (selectedTool === "select") return;
+  // Helper function to check if a point is inside an annotation
+  const isPointInAnnotation = (x: number, y: number, ann: Annotation): boolean => {
+    if (ann.type === "text" && ann.text) {
+      // Approximate text bounds
+      const textWidth = ann.text.length * 9; // Rough estimate
+      const textHeight = 20;
+      return x >= ann.x && x <= ann.x + textWidth && y >= ann.y - textHeight && y <= ann.y;
+    } else if (ann.type === "rectangle" && ann.width && ann.height) {
+      return (
+        x >= Math.min(ann.x, ann.x + ann.width) &&
+        x <= Math.max(ann.x, ann.x + ann.width) &&
+        y >= Math.min(ann.y, ann.y + ann.height) &&
+        y <= Math.max(ann.y, ann.y + ann.height)
+      );
+    } else if (ann.type === "circle" && ann.width && ann.height) {
+      const centerX = ann.x + ann.width / 2;
+      const centerY = ann.y + ann.height / 2;
+      const radius = Math.sqrt(Math.pow(ann.width, 2) + Math.pow(ann.height, 2)) / 2;
+      const distance = Math.sqrt(Math.pow(x - centerX, 2) + Math.pow(y - centerY, 2));
+      return distance <= radius;
+    } else if (ann.type === "draw" && ann.points) {
+      // Check if point is near any part of the drawing path
+      return ann.points.some(point => {
+        const distance = Math.sqrt(Math.pow(x - point.x, 2) + Math.pow(y - point.y, 2));
+        return distance <= 10; // 10px tolerance
+      });
+    }
+    return false;
+  };
 
+  const handleCanvasMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
 
     const rect = canvas.getBoundingClientRect();
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
+
+    if (selectedTool === "select") {
+      // Check if clicking on an existing annotation
+      const pageAnnotations = annotations.filter((a) => a.pageIndex === currentPage - 1);
+      const clickedAnnotation = pageAnnotations.reverse().find((ann) => isPointInAnnotation(x, y, ann));
+
+      if (clickedAnnotation) {
+        setSelectedAnnotationId(clickedAnnotation.id);
+        setIsDragging(true);
+        setDragOffset({
+          x: x - clickedAnnotation.x,
+          y: y - clickedAnnotation.y,
+        });
+      } else {
+        setSelectedAnnotationId(null);
+      }
+      return;
+    }
 
     setIsDrawing(true);
 
@@ -139,14 +190,49 @@ export default function EditPdfPage() {
   };
 
   const handleCanvasMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (!isDrawing || !currentAnnotation) return;
-
     const canvas = canvasRef.current;
     if (!canvas) return;
 
     const rect = canvas.getBoundingClientRect();
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
+
+    // Handle dragging selected annotation
+    if (selectedTool === "select" && isDragging && selectedAnnotationId) {
+      setAnnotations((prev) =>
+        prev.map((ann) => {
+          if (ann.id === selectedAnnotationId) {
+            const newX = x - dragOffset.x;
+            const newY = y - dragOffset.y;
+            
+            if (ann.type === "draw" && ann.points) {
+              // Move all points
+              const deltaX = newX - ann.x;
+              const deltaY = newY - ann.y;
+              return {
+                ...ann,
+                x: newX,
+                y: newY,
+                points: ann.points.map(p => ({
+                  x: p.x + deltaX,
+                  y: p.y + deltaY,
+                })),
+              };
+            } else {
+              return {
+                ...ann,
+                x: newX,
+                y: newY,
+              };
+            }
+          }
+          return ann;
+        })
+      );
+      return;
+    }
+
+    if (!isDrawing || !currentAnnotation) return;
 
     if (selectedTool === "draw" && currentAnnotation.points) {
       setCurrentAnnotation({
@@ -168,6 +254,7 @@ export default function EditPdfPage() {
       setCurrentAnnotation(null);
     }
     setIsDrawing(false);
+    setIsDragging(false);
   };
 
   const drawAnnotations = () => {
@@ -190,9 +277,23 @@ export default function EditPdfPage() {
         ctx.fillStyle = ann.color;
         ctx.lineWidth = 2;
 
+        // Draw selection highlight
+        const isSelected = ann.id === selectedAnnotationId;
+        if (isSelected) {
+          ctx.save();
+          ctx.strokeStyle = "#3b82f6";
+          ctx.lineWidth = 3;
+          ctx.setLineDash([5, 5]);
+        }
+
         if (ann.type === "text" && ann.text) {
           ctx.font = "16px Arial";
           ctx.fillText(ann.text, ann.x, ann.y);
+          
+          if (isSelected) {
+            const textWidth = ann.text.length * 9;
+            ctx.strokeRect(ann.x - 2, ann.y - 18, textWidth + 4, 22);
+          }
         } else if (ann.type === "draw" && ann.points) {
           ctx.beginPath();
           ctx.moveTo(ann.points[0].x, ann.points[0].y);
@@ -214,12 +315,16 @@ export default function EditPdfPage() {
           );
           ctx.stroke();
         }
+
+        if (isSelected) {
+          ctx.restore();
+        }
       });
   };
 
   useEffect(() => {
     drawAnnotations();
-  }, [annotations, currentAnnotation, currentPage]);
+  }, [annotations, currentAnnotation, currentPage, selectedAnnotationId]);
 
   const rotatePage = (pageIndex: number) => {
     setPageRotations((prev) => ({
@@ -569,6 +674,7 @@ export default function EditPdfPage() {
                     width={595 * scale}
                     height={842 * scale}
                     className="absolute top-0 left-0 cursor-crosshair"
+                    style={{ cursor: selectedTool === "select" ? "default" : "crosshair" }}
                     onMouseDown={handleCanvasMouseDown}
                     onMouseMove={handleCanvasMouseMove}
                     onMouseUp={handleCanvasMouseUp}
