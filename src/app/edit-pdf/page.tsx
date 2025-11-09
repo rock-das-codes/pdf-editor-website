@@ -50,6 +50,8 @@ export default function EditPdfPage() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [originalPdfBytes, setOriginalPdfBytes] = useState<Uint8Array | null>(null);
+  const pageRef = useRef<HTMLDivElement>(null);
+  const [pageDimensions, setPageDimensions] = useState<{ width: number; height: number }>({ width: 595, height: 842 });
   
   // Text dialog state
   const [textDialogOpen, setTextDialogOpen] = useState(false);
@@ -90,6 +92,26 @@ export default function EditPdfPage() {
   const onDocumentLoadSuccess = ({ numPages }: { numPages: number }) => {
     setNumPages(numPages);
   };
+
+  // Get actual page dimensions after page renders
+  const onPageLoadSuccess = (page: any) => {
+    const viewport = page.getViewport({ scale });
+    setPageDimensions({ width: viewport.width, height: viewport.height });
+    
+    // Update canvas size to match rendered page
+    if (canvasRef.current) {
+      canvasRef.current.width = viewport.width;
+      canvasRef.current.height = viewport.height;
+    }
+  };
+
+  // Update canvas dimensions when scale changes
+  useEffect(() => {
+    if (canvasRef.current && pageDimensions.width && pageDimensions.height) {
+      canvasRef.current.width = pageDimensions.width * scale / 1.5; // Adjust based on initial scale
+      canvasRef.current.height = pageDimensions.height * scale / 1.5;
+    }
+  }, [scale, pageDimensions]);
 
   // Convert PDF page to image for OCR
   const convertPageToImage = async (pageNumber: number): Promise<string> => {
@@ -137,6 +159,17 @@ export default function EditPdfPage() {
       // Convert current page to image
       const imageBase64 = await convertPageToImage(currentPage);
 
+      // Get actual rendered page dimensions
+      const pageElement = pageRef.current?.querySelector('.react-pdf__Page');
+      let actualWidth = pageDimensions.width * scale;
+      let actualHeight = pageDimensions.height * scale;
+      
+      if (pageElement) {
+        const rect = pageElement.getBoundingClientRect();
+        actualWidth = rect.width;
+        actualHeight = rect.height;
+      }
+
       // Call OCR API
       const response = await fetch("/api/ocr", {
         method: "POST",
@@ -174,10 +207,10 @@ export default function EditPdfPage() {
           block.lines.forEach((line) => {
             line.words.forEach((word) => {
               const bbox = word.boundingBox;
-              const x = bbox.topLeft[0] * 595 * scale; // A4 width in points * scale
-              const y = bbox.topLeft[1] * 842 * scale; // A4 height in points * scale
-              const width = (bbox.bottomRight[0] - bbox.topLeft[0]) * 595 * scale;
-              const height = (bbox.bottomRight[1] - bbox.topLeft[1]) * 842 * scale;
+              const x = bbox.topLeft[0] * actualWidth;
+              const y = bbox.topLeft[1] * actualHeight;
+              const width = (bbox.bottomRight[0] - bbox.topLeft[0]) * actualWidth;
+              const height = (bbox.bottomRight[1] - bbox.topLeft[1]) * actualHeight;
 
               textBlocks.push({
                 id: `ocr-${Date.now()}-${Math.random()}`,
@@ -446,18 +479,19 @@ export default function EditPdfPage() {
     // Draw OCR text blocks
     const pageOcrBlocks = ocrTextBlocks.filter((b) => b.pageIndex === currentPage - 1);
     pageOcrBlocks.forEach((block) => {
-      // Draw bounding box
-      ctx.strokeStyle = selectedTool === "ocr" ? "#3b82f6" : "#10b981";
+      // Draw bounding box - make it more visible
+      ctx.strokeStyle = selectedTool === "ocr" ? "#3b82f6" : "rgba(16, 185, 129, 0.5)";
       ctx.lineWidth = selectedTool === "ocr" ? 2 : 1;
       ctx.setLineDash(selectedTool === "ocr" ? [5, 5] : []);
       ctx.strokeRect(block.x, block.y, block.width, block.height);
 
-      // Draw text
-      ctx.fillStyle = "#000000";
-      ctx.font = "14px Arial";
-      ctx.fillText(block.text, block.x, block.y + block.height / 2 + 5);
+      // Add semi-transparent overlay when OCR tool is active to make blocks more clickable
+      if (selectedTool === "ocr") {
+        ctx.fillStyle = "rgba(59, 130, 246, 0.1)";
+        ctx.fillRect(block.x, block.y, block.width, block.height);
+      }
 
-      // Draw confidence indicator
+      // Draw confidence indicator only when OCR tool is active
       if (selectedTool === "ocr") {
         ctx.fillStyle = block.confidence > 0.8 ? "#10b981" : "#f59e0b";
         ctx.font = "10px Arial";
@@ -952,7 +986,7 @@ export default function EditPdfPage() {
             {/* PDF Viewer */}
             <div className="flex-1 overflow-auto bg-muted/20 p-8">
               <div className="flex justify-center">
-                <div className="relative inline-block shadow-xl">
+                <div ref={pageRef} className="relative inline-block shadow-xl">
                   <Document
                     file={pdfFile}
                     onLoadSuccess={onDocumentLoadSuccess}
@@ -961,6 +995,9 @@ export default function EditPdfPage() {
                       pageNumber={currentPage}
                       scale={scale}
                       rotate={pageRotations[currentPage - 1] || 0}
+                      onLoadSuccess={onPageLoadSuccess}
+                      renderTextLayer={false}
+                      renderAnnotationLayer={false}
                     />
                   </Document>
                   <canvas
