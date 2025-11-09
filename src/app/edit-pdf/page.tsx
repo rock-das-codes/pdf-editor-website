@@ -3,7 +3,7 @@
 import { useState, useRef, useEffect } from "react";
 import { Document, Page, pdfjs } from "react-pdf";
 import { PDFDocument, rgb, StandardFonts } from "pdf-lib";
-import { Upload, Download, Type, Pen, Square, Circle, Eraser, RotateCw, Trash2, Plus, Move } from "lucide-react";
+import { Upload, Download, Type, Pen, Square, Circle, Eraser, RotateCw, Trash2, Plus, Move, ScanText, Edit3 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
 import {
@@ -16,11 +16,12 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { DocTRResponse, OCRTextBlock } from "@/lib/types/doctr";
 
 // Set up PDF.js worker
 pdfjs.GlobalWorkerOptions.workerSrc = `//unpkg.com/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`;
 
-type Tool = "select" | "text" | "draw" | "rectangle" | "circle" | "eraser";
+type Tool = "select" | "text" | "draw" | "rectangle" | "circle" | "eraser" | "ocr";
 
 interface Annotation {
   id: string;
@@ -60,6 +61,14 @@ export default function EditPdfPage() {
   const [isDragging, setIsDragging] = useState(false);
   const [dragOffset, setDragOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
 
+  // OCR state
+  const [ocrTextBlocks, setOcrTextBlocks] = useState<OCRTextBlock[]>([]);
+  const [isProcessingOcr, setIsProcessingOcr] = useState(false);
+  const [selectedOcrBlockId, setSelectedOcrBlockId] = useState<string | null>(null);
+  const [editingOcrBlockId, setEditingOcrBlockId] = useState<string | null>(null);
+  const [ocrEditDialogOpen, setOcrEditDialogOpen] = useState(false);
+  const [ocrEditText, setOcrEditText] = useState("");
+
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file && file.type === "application/pdf") {
@@ -70,6 +79,7 @@ export default function EditPdfPage() {
       const url = URL.createObjectURL(blob);
       setPdfFile(url);
       setAnnotations([]);
+      setOcrTextBlocks([]);
       setCurrentPage(1);
       toast.success("PDF uploaded successfully!");
     } else {
@@ -79,6 +89,142 @@ export default function EditPdfPage() {
 
   const onDocumentLoadSuccess = ({ numPages }: { numPages: number }) => {
     setNumPages(numPages);
+  };
+
+  // Convert PDF page to image for OCR
+  const convertPageToImage = async (pageNumber: number): Promise<string> => {
+    return new Promise((resolve, reject) => {
+      const canvas = document.createElement("canvas");
+      const loadingTask = pdfjs.getDocument(pdfFile!);
+      
+      loadingTask.promise.then((pdf) => {
+        pdf.getPage(pageNumber).then((page) => {
+          const viewport = page.getViewport({ scale: 2 });
+          canvas.height = viewport.height;
+          canvas.width = viewport.width;
+          
+          const context = canvas.getContext("2d");
+          if (!context) {
+            reject(new Error("Cannot create canvas context"));
+            return;
+          }
+
+          const renderContext = {
+            canvasContext: context,
+            viewport: viewport,
+          };
+
+          page.render(renderContext).promise.then(() => {
+            const imageBase64 = canvas.toDataURL("image/jpeg", 0.9).split(",")[1];
+            resolve(imageBase64);
+          }).catch(reject);
+        }).catch(reject);
+      }).catch(reject);
+    });
+  };
+
+  // Process OCR on current page
+  const handleOcrProcess = async () => {
+    if (!pdfFile) {
+      toast.error("Please upload a PDF first");
+      return;
+    }
+
+    setIsProcessingOcr(true);
+    toast.info("Processing OCR... This may take a moment");
+
+    try {
+      // Convert current page to image
+      const imageBase64 = await convertPageToImage(currentPage);
+
+      // Call OCR API
+      const response = await fetch("/api/ocr", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          imageBase64,
+          fileName: `page-${currentPage}.jpg`,
+        }),
+      });
+
+      if (!response.ok) {
+        const error = await response.json();
+        throw new Error(error.error || "OCR processing failed");
+      }
+
+      const ocrResult: DocTRResponse = await response.json();
+
+      // Convert OCR results to editable text blocks
+      const textBlocks: OCRTextBlock[] = [];
+      
+      ocrResult.pages.forEach((page) => {
+        page.blocks.forEach((block) => {
+          block.lines.forEach((line) => {
+            line.words.forEach((word) => {
+              const bbox = word.boundingBox;
+              const x = bbox.topLeft[0] * 595 * scale; // A4 width in points * scale
+              const y = bbox.topLeft[1] * 842 * scale; // A4 height in points * scale
+              const width = (bbox.bottomRight[0] - bbox.topLeft[0]) * 595 * scale;
+              const height = (bbox.bottomRight[1] - bbox.topLeft[1]) * 842 * scale;
+
+              textBlocks.push({
+                id: `ocr-${Date.now()}-${Math.random()}`,
+                text: word.value,
+                x,
+                y,
+                width,
+                height,
+                confidence: word.confidence,
+                pageIndex: currentPage - 1,
+                isEditable: true,
+                originalText: word.value,
+              });
+            });
+          });
+        });
+      });
+
+      // Add new OCR blocks to existing ones
+      setOcrTextBlocks((prev) => [
+        ...prev.filter((b) => b.pageIndex !== currentPage - 1),
+        ...textBlocks,
+      ]);
+
+      toast.success(`OCR completed! Found ${textBlocks.length} text elements in ${ocrResult.processingTime.toFixed(2)}s`);
+    } catch (error) {
+      console.error("OCR Error:", error);
+      toast.error(error instanceof Error ? error.message : "OCR processing failed");
+    } finally {
+      setIsProcessingOcr(false);
+    }
+  };
+
+  // Handle OCR text block editing
+  const handleOcrBlockClick = (blockId: string) => {
+    const block = ocrTextBlocks.find((b) => b.id === blockId);
+    if (block && selectedTool === "ocr") {
+      setEditingOcrBlockId(blockId);
+      setOcrEditText(block.text);
+      setOcrEditDialogOpen(true);
+    }
+  };
+
+  const handleOcrEditSubmit = () => {
+    if (editingOcrBlockId) {
+      setOcrTextBlocks((prev) =>
+        prev.map((block) =>
+          block.id === editingOcrBlockId
+            ? { ...block, text: ocrEditText }
+            : block
+        )
+      );
+      toast.success("Text updated");
+    }
+    setOcrEditDialogOpen(false);
+    setOcrEditText("");
+    setEditingOcrBlockId(null);
   };
 
   // Helper function to check if a point is inside an annotation
@@ -111,6 +257,15 @@ export default function EditPdfPage() {
     return false;
   };
 
+  // Check if point is in OCR text block
+  const isPointInOcrBlock = (x: number, y: number): OCRTextBlock | null => {
+    const pageBlocks = ocrTextBlocks.filter((b) => b.pageIndex === currentPage - 1);
+    return pageBlocks.find((block) =>
+      x >= block.x && x <= block.x + block.width &&
+      y >= block.y && y <= block.y + block.height
+    ) || null;
+  };
+
   const handleCanvasMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -118,6 +273,15 @@ export default function EditPdfPage() {
     const rect = canvas.getBoundingClientRect();
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
+
+    // OCR tool - select text blocks for editing
+    if (selectedTool === "ocr") {
+      const clickedBlock = isPointInOcrBlock(x, y);
+      if (clickedBlock) {
+        handleOcrBlockClick(clickedBlock.id);
+      }
+      return;
+    }
 
     if (selectedTool === "select") {
       // Check if clicking on an existing annotation
@@ -266,6 +430,32 @@ export default function EditPdfPage() {
 
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
+    // Draw OCR text blocks
+    const pageOcrBlocks = ocrTextBlocks.filter((b) => b.pageIndex === currentPage - 1);
+    pageOcrBlocks.forEach((block) => {
+      // Draw bounding box
+      ctx.strokeStyle = selectedTool === "ocr" ? "#3b82f6" : "#10b981";
+      ctx.lineWidth = selectedTool === "ocr" ? 2 : 1;
+      ctx.setLineDash(selectedTool === "ocr" ? [5, 5] : []);
+      ctx.strokeRect(block.x, block.y, block.width, block.height);
+
+      // Draw text
+      ctx.fillStyle = "#000000";
+      ctx.font = "14px Arial";
+      ctx.fillText(block.text, block.x, block.y + block.height / 2 + 5);
+
+      // Draw confidence indicator
+      if (selectedTool === "ocr") {
+        ctx.fillStyle = block.confidence > 0.8 ? "#10b981" : "#f59e0b";
+        ctx.font = "10px Arial";
+        ctx.fillText(
+          `${(block.confidence * 100).toFixed(0)}%`,
+          block.x,
+          block.y - 2
+        );
+      }
+    });
+
     const allAnnotations = currentAnnotation
       ? [...annotations, currentAnnotation]
       : annotations;
@@ -276,6 +466,7 @@ export default function EditPdfPage() {
         ctx.strokeStyle = ann.color;
         ctx.fillStyle = ann.color;
         ctx.lineWidth = 2;
+        ctx.setLineDash([]);
 
         // Draw selection highlight
         const isSelected = ann.id === selectedAnnotationId;
@@ -324,7 +515,7 @@ export default function EditPdfPage() {
 
   useEffect(() => {
     drawAnnotations();
-  }, [annotations, currentAnnotation, currentPage, selectedAnnotationId]);
+  }, [annotations, currentAnnotation, currentPage, selectedAnnotationId, ocrTextBlocks, selectedTool]);
 
   const rotatePage = (pageIndex: number) => {
     setPageRotations((prev) => ({
@@ -356,6 +547,21 @@ export default function EditPdfPage() {
         if (page && rotation) {
           page.setRotation({ angle: rotation as 0 | 90 | 180 | 270 });
         }
+      });
+
+      // Add OCR text blocks (edited text)
+      ocrTextBlocks.forEach((block) => {
+        const page = pages[block.pageIndex];
+        if (!page) return;
+
+        const { height } = page.getSize();
+        page.drawText(block.text, {
+          x: block.x / scale,
+          y: height - block.y / scale - 5,
+          size: 11,
+          font,
+          color: rgb(0, 0, 0),
+        });
       });
 
       // Add annotations
@@ -454,11 +660,53 @@ export default function EditPdfPage() {
         </DialogContent>
       </Dialog>
 
+      {/* OCR Edit Dialog */}
+      <Dialog open={ocrEditDialogOpen} onOpenChange={setOcrEditDialogOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Edit OCR Text</DialogTitle>
+            <DialogDescription>
+              Edit the recognized text from the document
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 py-4">
+            <div className="space-y-2">
+              <Label htmlFor="ocrText">Text</Label>
+              <Input
+                id="ocrText"
+                placeholder="Edit text..."
+                value={ocrEditText}
+                onChange={(e) => setOcrEditText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    handleOcrEditSubmit();
+                  }
+                }}
+                autoFocus
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => {
+                setOcrEditDialogOpen(false);
+                setOcrEditText("");
+                setEditingOcrBlockId(null);
+              }}
+            >
+              Cancel
+            </Button>
+            <Button onClick={handleOcrEditSubmit}>Save Changes</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       {/* Header */}
       <header className="border-b border-border bg-card">
         <div className="container mx-auto px-4 py-4">
           <div className="flex items-center justify-between">
-            <h1 className="text-2xl font-semibold text-foreground">PDF Editor</h1>
+            <h1 className="text-2xl font-semibold text-foreground">PDF Editor with OCR</h1>
             <div className="flex items-center gap-2">
               <input
                 ref={fileInputRef}
@@ -495,7 +743,7 @@ export default function EditPdfPage() {
               Upload a PDF to get started
             </h2>
             <p className="text-muted-foreground mb-6">
-              Upload your PDF document and start editing with our powerful tools
+              Upload your PDF document and use OCR to extract and edit text
             </p>
             <Button
               onClick={() => fileInputRef.current?.click()}
@@ -578,13 +826,23 @@ export default function EditPdfPage() {
                     size="sm"
                     variant={selectedTool === "select" ? "default" : "outline"}
                     onClick={() => setSelectedTool("select")}
+                    title="Select and move"
                   >
                     <Move className="h-4 w-4" />
                   </Button>
                   <Button
                     size="sm"
+                    variant={selectedTool === "ocr" ? "default" : "outline"}
+                    onClick={() => setSelectedTool("ocr")}
+                    title="Edit OCR text"
+                  >
+                    <Edit3 className="h-4 w-4" />
+                  </Button>
+                  <Button
+                    size="sm"
                     variant={selectedTool === "text" ? "default" : "outline"}
                     onClick={() => setSelectedTool("text")}
+                    title="Add text"
                   >
                     <Type className="h-4 w-4" />
                   </Button>
@@ -592,6 +850,7 @@ export default function EditPdfPage() {
                     size="sm"
                     variant={selectedTool === "draw" ? "default" : "outline"}
                     onClick={() => setSelectedTool("draw")}
+                    title="Draw"
                   >
                     <Pen className="h-4 w-4" />
                   </Button>
@@ -599,6 +858,7 @@ export default function EditPdfPage() {
                     size="sm"
                     variant={selectedTool === "rectangle" ? "default" : "outline"}
                     onClick={() => setSelectedTool("rectangle")}
+                    title="Rectangle"
                   >
                     <Square className="h-4 w-4" />
                   </Button>
@@ -606,6 +866,7 @@ export default function EditPdfPage() {
                     size="sm"
                     variant={selectedTool === "circle" ? "default" : "outline"}
                     onClick={() => setSelectedTool("circle")}
+                    title="Circle"
                   >
                     <Circle className="h-4 w-4" />
                   </Button>
@@ -618,10 +879,22 @@ export default function EditPdfPage() {
                       );
                       toast.success("Annotations cleared from current page");
                     }}
+                    title="Clear annotations"
                   >
                     <Eraser className="h-4 w-4" />
                   </Button>
                 </div>
+                <div className="h-8 w-px bg-border" />
+                <Button
+                  size="sm"
+                  variant="default"
+                  onClick={handleOcrProcess}
+                  disabled={isProcessingOcr}
+                  className="bg-green-600 hover:bg-green-700 text-white"
+                >
+                  <ScanText className="h-4 w-4 mr-2" />
+                  {isProcessingOcr ? "Processing..." : "Run OCR"}
+                </Button>
                 <div className="h-8 w-px bg-border" />
                 <div className="flex items-center gap-2">
                   <label className="text-sm text-muted-foreground">Color:</label>
@@ -652,6 +925,14 @@ export default function EditPdfPage() {
                     +
                   </Button>
                 </div>
+                {ocrTextBlocks.filter((b) => b.pageIndex === currentPage - 1).length > 0 && (
+                  <>
+                    <div className="h-8 w-px bg-border" />
+                    <span className="text-sm text-muted-foreground">
+                      {ocrTextBlocks.filter((b) => b.pageIndex === currentPage - 1).length} text elements found
+                    </span>
+                  </>
+                )}
               </div>
             </div>
 
@@ -674,7 +955,7 @@ export default function EditPdfPage() {
                     width={595 * scale}
                     height={842 * scale}
                     className="absolute top-0 left-0 cursor-crosshair"
-                    style={{ cursor: selectedTool === "select" ? "default" : "crosshair" }}
+                    style={{ cursor: selectedTool === "select" ? "default" : selectedTool === "ocr" ? "pointer" : "crosshair" }}
                     onMouseDown={handleCanvasMouseDown}
                     onMouseMove={handleCanvasMouseMove}
                     onMouseUp={handleCanvasMouseUp}
