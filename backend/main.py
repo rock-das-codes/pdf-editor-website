@@ -16,10 +16,16 @@ from pydantic import BaseModel
 
 app = FastAPI()
 
-# CORS for Next.js
+# CORS for Next.js - Updated for Docker
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "https://*"],
+    allow_origins=[
+        "http://localhost:3000",
+        "http://frontend:3000",
+        "https://*",
+        "*"  # Allow all origins for development
+    ],
+    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )

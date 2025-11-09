@@ -28,6 +28,9 @@ import { DocTRResponse, OCRTextBlock } from "@/lib/types/doctr";
 // Set up PDF.js worker
 pdfjs.GlobalWorkerOptions.workerSrc = `//unpkg.com/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`;
 
+// Backend URL - supports both Docker and local development
+const BACKEND_URL = process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:8000";
+
 type Tool = "select" | "text" | "draw" | "rectangle" | "circle" | "eraser" | "ocr";
 type OCRProvider = "gemini" | "backend";
 
@@ -194,7 +197,7 @@ export default function EditPdfPage() {
       // Determine API endpoint based on provider
       const apiUrl = ocrProvider === "gemini" 
         ? "/api/ocr" 
-        : "http://localhost:8000/api/ocr";
+        : `${BACKEND_URL}/api/ocr`;
 
       // Call OCR API
       const response = await fetch(apiUrl, {
@@ -214,7 +217,7 @@ export default function EditPdfPage() {
         // Better error messages based on provider
         if (ocrProvider === "backend") {
           toast.error("Cannot connect to backend OCR", {
-            description: "Make sure Python backend is running: cd backend && python main.py",
+            description: "Make sure backend is running: docker-compose up backend",
             duration: 5000,
           });
         } else {
@@ -270,7 +273,7 @@ export default function EditPdfPage() {
       
       if (ocrProvider === "backend") {
         toast.error("Cannot connect to backend OCR", {
-          description: "Make sure Python backend is running: cd backend && python main.py",
+          description: "Make sure backend is running: docker-compose up backend",
           duration: 5000,
         });
       } else {
