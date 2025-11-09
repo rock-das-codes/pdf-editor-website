@@ -135,8 +135,8 @@ export default function EditPdfPage() {
   // Update canvas dimensions when scale changes
   useEffect(() => {
     if (canvasRef.current && pageDimensions.width && pageDimensions.height) {
-      canvasRef.current.width = pageDimensions.width * scale / 1.5; // Adjust based on initial scale
-      canvasRef.current.height = pageDimensions.height * scale / 1.5;
+      canvasRef.current.width = pageDimensions.width;
+      canvasRef.current.height = pageDimensions.height;
     }
   }, [scale, pageDimensions]);
 
@@ -188,15 +188,8 @@ export default function EditPdfPage() {
       const imageBase64 = await convertPageToImage(currentPage);
 
       // Get actual rendered page dimensions
-      const pageElement = pageRef.current?.querySelector('.react-pdf__Page');
-      let actualWidth = pageDimensions.width * scale;
-      let actualHeight = pageDimensions.height * scale;
-      
-      if (pageElement) {
-        const rect = pageElement.getBoundingClientRect();
-        actualWidth = rect.width;
-        actualHeight = rect.height;
-      }
+      const actualWidth = pageDimensions.width;
+      const actualHeight = pageDimensions.height;
 
       // Determine API endpoint based on provider
       const apiUrl = ocrProvider === "gemini" 
@@ -535,10 +528,24 @@ export default function EditPdfPage() {
         ctx.fillRect(block.x, block.y, block.width, block.height);
       }
 
+      // Draw the edited text over the original position
+      if (block.text !== block.originalText) {
+        // Cover original text with white rectangle
+        ctx.fillStyle = "white";
+        ctx.fillRect(block.x, block.y, block.width, block.height);
+        
+        // Draw new text
+        ctx.fillStyle = "black";
+        ctx.font = `${block.height * 0.85}px Arial`;
+        ctx.textBaseline = "top";
+        ctx.fillText(block.text, block.x, block.y);
+      }
+
       // Draw confidence indicator only when OCR tool is active
       if (selectedTool === "ocr") {
         ctx.fillStyle = block.confidence > 0.8 ? "#10b981" : "#f59e0b";
         ctx.font = "10px Arial";
+        ctx.textBaseline = "alphabetic";
         ctx.fillText(
           `${(block.confidence * 100).toFixed(0)}%`,
           block.x,
@@ -570,6 +577,7 @@ export default function EditPdfPage() {
 
         if (ann.type === "text" && ann.text) {
           ctx.font = "16px Arial";
+          ctx.textBaseline = "alphabetic";
           ctx.fillText(ann.text, ann.x, ann.y);
           
           if (isSelected) {
@@ -640,16 +648,39 @@ export default function EditPdfPage() {
         }
       });
 
-      // Add OCR text blocks (edited text)
-      ocrTextBlocks.forEach((block) => {
+      // Process OCR text blocks (edited text)
+      const editedBlocks = ocrTextBlocks.filter(block => block.text !== block.originalText);
+      editedBlocks.forEach((block) => {
         const page = pages[block.pageIndex];
         if (!page) return;
 
-        const { height } = page.getSize();
+        const { width: pageWidth, height: pageHeight } = page.getSize();
+        
+        // Calculate scale factor from canvas to PDF coordinates
+        const scaleX = pageWidth / pageDimensions.width;
+        const scaleY = pageHeight / pageDimensions.height;
+
+        // Convert canvas coordinates to PDF coordinates
+        const pdfX = block.x * scaleX;
+        const pdfY = pageHeight - (block.y * scaleY) - (block.height * scaleY);
+        const pdfWidth = block.width * scaleX;
+        const pdfHeight = block.height * scaleY;
+
+        // Cover the original text with a white rectangle
+        page.drawRectangle({
+          x: pdfX,
+          y: pdfY,
+          width: pdfWidth,
+          height: pdfHeight,
+          color: rgb(1, 1, 1),
+        });
+
+        // Draw the new text
+        const fontSize = pdfHeight * 0.85;
         page.drawText(block.text, {
-          x: block.x / scale,
-          y: height - block.y / scale - 5,
-          size: 11,
+          x: pdfX + 1,
+          y: pdfY + 1,
+          size: fontSize,
           font,
           color: rgb(0, 0, 0),
         });
@@ -660,32 +691,45 @@ export default function EditPdfPage() {
         const page = pages[ann.pageIndex];
         if (!page) return;
 
-        const { height } = page.getSize();
+        const { width: pageWidth, height: pageHeight } = page.getSize();
+        const scaleX = pageWidth / pageDimensions.width;
+        const scaleY = pageHeight / pageDimensions.height;
 
         if (ann.type === "text" && ann.text) {
+          const pdfX = ann.x * scaleX;
+          const pdfY = pageHeight - (ann.y * scaleY);
+          
           page.drawText(ann.text, {
-            x: ann.x / scale,
-            y: height - ann.y / scale,
+            x: pdfX,
+            y: pdfY,
             size: 12,
             font,
             color: rgb(0, 0, 0),
           });
         } else if (ann.type === "rectangle" && ann.width && ann.height) {
+          const pdfX = ann.x * scaleX;
+          const pdfY = pageHeight - (ann.y * scaleY) - (ann.height * scaleY);
+          const pdfWidth = ann.width * scaleX;
+          const pdfHeight = ann.height * scaleY;
+          
           page.drawRectangle({
-            x: ann.x / scale,
-            y: height - ann.y / scale - (ann.height / scale),
-            width: ann.width / scale,
-            height: ann.height / scale,
+            x: pdfX,
+            y: pdfY,
+            width: pdfWidth,
+            height: pdfHeight,
             borderColor: rgb(0, 0, 0),
             borderWidth: 1.5,
           });
         } else if (ann.type === "circle" && ann.width && ann.height) {
           const radius = Math.sqrt(
-            Math.pow(ann.width / scale, 2) + Math.pow(ann.height / scale, 2)
+            Math.pow(ann.width * scaleX, 2) + Math.pow(ann.height * scaleY, 2)
           ) / 2;
+          const pdfX = ann.x * scaleX + (ann.width * scaleX) / 2;
+          const pdfY = pageHeight - (ann.y * scaleY) - (ann.height * scaleY) / 2;
+          
           page.drawCircle({
-            x: ann.x / scale + (ann.width / scale) / 2,
-            y: height - ann.y / scale - (ann.height / scale) / 2,
+            x: pdfX,
+            y: pdfY,
             size: radius,
             borderColor: rgb(0, 0, 0),
             borderWidth: 1.5,
