@@ -29,7 +29,7 @@ export async function POST(request: NextRequest) {
 
     // Initialize Gemini
     const genAI = getGeminiClient();
-    const model = genAI.getGenerativeModel({ model: 'gemini-1.5-flash-8b' });
+    const model = genAI.getGenerativeModel({ model: 'gemini-2.5-flash' });
 
     // Prepare the prompt for structured OCR extraction
     const prompt = `Extract all text from this image with their precise bounding box coordinates.
