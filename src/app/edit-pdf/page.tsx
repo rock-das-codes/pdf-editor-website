@@ -151,7 +151,17 @@ export default function EditPdfPage() {
 
       if (!response.ok) {
         const error = await response.json();
-        throw new Error(error.error || "OCR processing failed");
+        
+        // Better error message for backend not running
+        if (error.hint) {
+          toast.error(error.error || "OCR processing failed", {
+            description: error.hint,
+            duration: 5000,
+          });
+        } else {
+          toast.error(error.error || "OCR processing failed");
+        }
+        return;
       }
 
       const ocrResult: DocTRResponse = await response.json();
@@ -195,7 +205,10 @@ export default function EditPdfPage() {
       toast.success(`OCR completed! Found ${textBlocks.length} text elements in ${ocrResult.processingTime.toFixed(2)}s`);
     } catch (error) {
       console.error("OCR Error:", error);
-      toast.error(error instanceof Error ? error.message : "OCR processing failed");
+      toast.error("Cannot connect to OCR backend", {
+        description: "Make sure Python backend is running: cd backend && python main.py",
+        duration: 5000,
+      });
     } finally {
       setIsProcessingOcr(false);
     }
