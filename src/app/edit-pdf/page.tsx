@@ -3,7 +3,7 @@
 import { useState, useRef, useEffect } from "react";
 import { Document, Page, pdfjs } from "react-pdf";
 import { PDFDocument, rgb, StandardFonts } from "pdf-lib";
-import { Upload, Download, Type, Pen, Square, Circle, Eraser, RotateCw, Trash2, Plus, Move, ScanText, Edit3 } from "lucide-react";
+import { Upload, Download, Type, Pen, Square, Circle, Eraser, RotateCw, Trash2, Plus, Move, ScanText, Edit3, Settings } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
 import {
@@ -16,12 +16,20 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { DocTRResponse, OCRTextBlock } from "@/lib/types/doctr";
 
 // Set up PDF.js worker
 pdfjs.GlobalWorkerOptions.workerSrc = `//unpkg.com/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`;
 
 type Tool = "select" | "text" | "draw" | "rectangle" | "circle" | "eraser" | "ocr";
+type OCRProvider = "gemini" | "backend";
 
 interface Annotation {
   id: string;
@@ -70,6 +78,25 @@ export default function EditPdfPage() {
   const [editingOcrBlockId, setEditingOcrBlockId] = useState<string | null>(null);
   const [ocrEditDialogOpen, setOcrEditDialogOpen] = useState(false);
   const [ocrEditText, setOcrEditText] = useState("");
+
+  // OCR provider state
+  const [ocrProvider, setOcrProvider] = useState<OCRProvider>("gemini");
+  const [ocrSettingsOpen, setOcrSettingsOpen] = useState(false);
+
+  // Load OCR provider preference on mount
+  useEffect(() => {
+    const savedProvider = localStorage.getItem("ocrProvider") as OCRProvider;
+    if (savedProvider) {
+      setOcrProvider(savedProvider);
+    }
+  }, []);
+
+  // Save OCR provider preference
+  const handleProviderChange = (provider: OCRProvider) => {
+    setOcrProvider(provider);
+    localStorage.setItem("ocrProvider", provider);
+    toast.success(`Switched to ${provider === "gemini" ? "Gemini" : "Backend DocTR"} OCR`);
+  };
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -153,7 +180,8 @@ export default function EditPdfPage() {
     }
 
     setIsProcessingOcr(true);
-    toast.info("Processing OCR... This may take a moment");
+    const providerName = ocrProvider === "gemini" ? "Gemini" : "Backend DocTR";
+    toast.info(`Processing OCR with ${providerName}... This may take a moment`);
 
     try {
       // Convert current page to image
@@ -170,8 +198,13 @@ export default function EditPdfPage() {
         actualHeight = rect.height;
       }
 
+      // Determine API endpoint based on provider
+      const apiUrl = ocrProvider === "gemini" 
+        ? "/api/ocr" 
+        : "http://localhost:8000/api/ocr";
+
       // Call OCR API
-      const response = await fetch("/api/ocr", {
+      const response = await fetch(apiUrl, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -185,14 +218,17 @@ export default function EditPdfPage() {
       if (!response.ok) {
         const error = await response.json();
         
-        // Better error message for backend not running
-        if (error.hint) {
+        // Better error messages based on provider
+        if (ocrProvider === "backend") {
+          toast.error("Cannot connect to backend OCR", {
+            description: "Make sure Python backend is running: cd backend && python main.py",
+            duration: 5000,
+          });
+        } else {
           toast.error(error.error || "OCR processing failed", {
             description: error.hint,
             duration: 5000,
           });
-        } else {
-          toast.error(error.error || "OCR processing failed");
         }
         return;
       }
@@ -235,13 +271,21 @@ export default function EditPdfPage() {
         ...textBlocks,
       ]);
 
-      toast.success(`OCR completed! Found ${textBlocks.length} text elements in ${ocrResult.processingTime.toFixed(2)}s`);
+      toast.success(`✓ ${providerName}: Found ${textBlocks.length} text elements in ${ocrResult.processingTime.toFixed(2)}s`);
     } catch (error) {
       console.error("OCR Error:", error);
-      toast.error("Cannot connect to OCR backend", {
-        description: "Make sure Python backend is running: cd backend && python main.py",
-        duration: 5000,
-      });
+      
+      if (ocrProvider === "backend") {
+        toast.error("Cannot connect to backend OCR", {
+          description: "Make sure Python backend is running: cd backend && python main.py",
+          duration: 5000,
+        });
+      } else {
+        toast.error("OCR processing failed", {
+          description: "Check console for details",
+          duration: 5000,
+        });
+      }
     } finally {
       setIsProcessingOcr(false);
     }
@@ -749,6 +793,53 @@ export default function EditPdfPage() {
         </DialogContent>
       </Dialog>
 
+      {/* OCR Settings Dialog */}
+      <Dialog open={ocrSettingsOpen} onOpenChange={setOcrSettingsOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>OCR Settings</DialogTitle>
+            <DialogDescription>
+              Choose which OCR provider to use for text extraction
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 py-4">
+            <div className="space-y-2">
+              <Label htmlFor="provider">OCR Provider</Label>
+              <Select value={ocrProvider} onValueChange={(value) => handleProviderChange(value as OCRProvider)}>
+                <SelectTrigger id="provider">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="gemini">
+                    <div className="flex flex-col items-start">
+                      <span className="font-medium">Gemini AI</span>
+                      <span className="text-xs text-muted-foreground">Cloud-based, requires API key, costs per request</span>
+                    </div>
+                  </SelectItem>
+                  <SelectItem value="backend">
+                    <div className="flex flex-col items-start">
+                      <span className="font-medium">Backend DocTR</span>
+                      <span className="text-xs text-muted-foreground">Local Python backend, free, requires backend server</span>
+                    </div>
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="rounded-lg bg-muted p-3 text-sm">
+              <p className="font-medium mb-1">Current: {ocrProvider === "gemini" ? "Gemini AI" : "Backend DocTR"}</p>
+              <p className="text-muted-foreground text-xs">
+                {ocrProvider === "gemini" 
+                  ? "Using Google Gemini API for OCR processing"
+                  : "Using local DocTR backend (must be running on port 8000)"}
+              </p>
+            </div>
+          </div>
+          <DialogFooter>
+            <Button onClick={() => setOcrSettingsOpen(false)}>Close</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       {/* Header */}
       <header className="border-b border-border bg-card">
         <div className="container mx-auto px-4 py-4">
@@ -942,6 +1033,17 @@ export default function EditPdfPage() {
                   <ScanText className="h-4 w-4 mr-2" />
                   {isProcessingOcr ? "Processing..." : "Run OCR"}
                 </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setOcrSettingsOpen(true)}
+                  title="OCR Settings"
+                >
+                  <Settings className="h-4 w-4" />
+                </Button>
+                <div className="flex items-center gap-1 text-xs text-muted-foreground bg-muted px-2 py-1 rounded">
+                  <span className="font-medium">{ocrProvider === "gemini" ? "Gemini" : "DocTR"}</span>
+                </div>
                 <div className="h-8 w-px bg-border" />
                 <div className="flex items-center gap-2">
                   <label className="text-sm text-muted-foreground">Color:</label>
